@@ -72,7 +72,7 @@ DerivedValue 可以依赖同一 Pack 完整声明的其他 DerivedValue，但依
 
 每个 Pack 必须完整声明其公式引用的 RecordDefinition 与 DerivedValue，不能隐式继承父 Pack 的内容。不同 Pack 可以重复声明同一 DerivedValue ID，但名称、单位、公式和非空描述必须兼容；启用冲突的 Pack 会失败。
 
-Pack schema v2 引入可选的 `derived-values.json`。旧 Pack schema v1 仍可读取并继续使用直接引用 Record 的 Status 公式，但不能包含 DerivedValue。
+Pack 通过可选的 `derived-values.json` 定义具名 DerivedValue，与直接引用 Record 的 Status 公式共存。
 
 ## 6. 运行时结果
 

@@ -1,7 +1,7 @@
 # Record-only SQLite 存储
 
-> **状态**：Current / Schema version 2
-> **最后更新**：2026-08-16
+> **状态**：Current / Schema version 1
+> **最后更新**：2026-08-18
 
 SQLite 只负责 Records。Pack、Definition、AchievementState、Mission、AssistantMemory 和 UI 本机状态均不在 SQLite 中。选择 SQLite 而不是专用 KV 的理由是：跨进程事务成熟、无需服务、迁移可靠，并适合 scalar/collection/event 三种结构化 Record 的一致更新。
 
@@ -9,18 +9,17 @@ SQLite 只负责 Records。Pack、Definition、AchievementState、Mission、Assi
 
 - 默认数据库：`~/.arcana/runtime/arcana.sqlite3`。
 - WAL/SHM、`arcana.lock` 与 migration 状态不进入 Git。
-- migration runner 按版本执行内置 SQL，并记录 checksum；当前目标版本为 2。
-- Repository 启用 foreign keys、busy timeout，并在迁移/替换前 checkpoint。
+- migration runner 按版本执行内置 SQL，并记录 checksum；当前版本为 1。
+- Repository 启用 foreign keys、busy timeout，并在替换前 checkpoint。
 
-## 2. Schema v2
+## 2. Schema v1
 
 规范 DDL 位于：
 
-- `src-tauri/src/storage/sqlite/migrations/0001_initial.sql`：历史 v1 起点；
-- `src-tauri/src/storage/sqlite/migrations/0002_record_only.sql`：删除非 Record 表；
+- `src-tauri/src/storage/sqlite/migrations/0001_initial.sql`：Record-only DDL 与触发器；
 - `src-tauri/src/storage/sqlite/record_repository.rs`：当前 adapter。
 
-迁移完成后只保留：
+数据库包含以下 6 张表：
 
 | 表 | 作用 |
 | --- | --- |
@@ -53,15 +52,6 @@ Record 不对 JSON 中的 RecordDefinition 建数据库外键。Definition 可�
 
 `batch apply` 不接受 Pack、Achievement、Mission、Memory、Suggestion 或本机选择操作，因为它们不属于该 SQLite transaction。`DataRepository` 也拒绝普通 transaction 同时修改 Record 与 JSON/local state。
 
-## 5. Schema v1 升级
-
-如果数据库仍为 v1，runtime 在执行删除表的 v2 migration 前读取旧 semantic/local 数据并写入：
-
-- configured live JSON repository；
-- `runtime/local-state.json`。
-
-随后 v2 migration 删除 `packs`、`pack_*`、`achievement_states`、`missions`、`assistant_memories`、`mission_suggestions`、`status_dimension_selection` 和 Dashboard 等旧表。Records 原样保留。升级失败应返回 storage error，不把旧版其他 JSON 当作回退来源。
-
-## 6. 派生查询
+## 5. 派生查询
 
 DerivedValue、Status、Skill 和 context summary 会在 runtime lock 下组合 JSON Definitions、SQLite Records 与 local state 后即时计算。派生值、分数、等级、进度、游戏天数和剩余天数均不写回数据库。

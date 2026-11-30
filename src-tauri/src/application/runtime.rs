@@ -200,13 +200,11 @@ impl ArcanaRuntime {
         }
 
         let _command_lock = self.acquire_lock(LockMode::Exclusive).map_err(E::from)?;
-        self.ensure_semantic_repository().map_err(E::from)?;
-        RecordRepository::open(self.database_path())
-            .and_then(RecordRepository::checkpoint_and_close)
-            .map_err(E::from)?;
-        let mut repository = DataRepository::open(
+        let semantic = self.ensure_semantic_repository().map_err(E::from)?;
+        let mut repository = DataRepository::open_with_semantic(
             self.database_path(),
             &self.repository_dir,
+            semantic,
             self.local_state_path(),
         )
         .map_err(E::from)?;
@@ -222,10 +220,11 @@ impl ArcanaRuntime {
     ) -> RepositoryResult<SyncedRepositorySnapshot> {
         self.require_initialized_database()?;
         let _lock = self.acquire_lock(LockMode::Exclusive)?;
-        self.ensure_semantic_repository()?;
-        let mut repository = DataRepository::open(
+        let semantic = self.ensure_semantic_repository()?;
+        let mut repository = DataRepository::open_with_semantic(
             self.database_path(),
             &self.repository_dir,
+            semantic,
             self.local_state_path(),
         )?;
         JsonRepositoryCodec::export_to_new_directory(&mut repository, target)
@@ -244,15 +243,21 @@ impl ArcanaRuntime {
         let _lock = self.acquire_lock(LockMode::Exclusive)?;
         let database_path = self.database_path();
         if database_path.exists() {
-            if !self.repository_dir.exists() {
+            let mut repository = if !self.repository_dir.exists() {
                 let snapshot = JsonRepositoryCodec::read_directory(&source)?;
-                JsonRepositoryCodec::write_snapshot_to_new_directory(
+                let written = JsonRepositoryCodec::write_snapshot_to_new_directory(
                     snapshot,
                     &self.repository_dir,
                 )?;
-            }
-            let mut repository =
-                DataRepository::open(database_path, &self.repository_dir, self.local_state_path())?;
+                DataRepository::open_with_semantic(
+                    database_path,
+                    &self.repository_dir,
+                    written,
+                    self.local_state_path(),
+                )?
+            } else {
+                DataRepository::open(database_path, &self.repository_dir, self.local_state_path())?
+            };
             return JsonRepositoryCodec::import_from_directory(&mut repository, source);
         }
 
@@ -306,40 +311,19 @@ impl ArcanaRuntime {
         ))
     }
 
-    fn ensure_semantic_repository(&self) -> RepositoryResult<()> {
+    fn ensure_semantic_repository(&self) -> RepositoryResult<SyncedRepositorySnapshot> {
         if self.repository_dir.exists() {
-            let mut snapshot = JsonRepositoryCodec::read_semantic_directory(&self.repository_dir)?;
-            if snapshot
-                .packs
-                .get(BASIC_PACK_ID)
-                .is_some_and(is_unmodified_legacy_basic_pack)
-            {
-                snapshot
-                    .packs
-                    .insert(BASIC_PACK_ID.to_string(), basic_pack());
-                JsonRepositoryCodec::update_semantic_directory(&self.repository_dir, snapshot)?;
-            }
-            return Ok(());
+            return JsonRepositoryCodec::read_semantic_directory(&self.repository_dir);
         }
 
-        #[cfg(not(test))]
-        if let Some((snapshot, local_state)) =
-            crate::storage::sqlite::read_legacy_v1_data(self.database_path())?
-        {
-            JsonRepositoryCodec::write_snapshot_to_new_directory(snapshot, &self.repository_dir)?;
-            crate::storage::local_state::write_local_state(&self.local_state_path(), &local_state)?;
-            return Ok(());
-        }
-
-        // A previously created Record-only database may predate the live JSON
-        // repository. Validate it before creating files, then install only the
-        // standard semantic defaults; SQLite Records remain untouched.
+        // A previously created Record-only database may have a missing live
+        // JSON repository. Validate it before creating files, then install
+        // the standard semantic defaults; SQLite Records remain untouched.
         RecordRepository::open(self.database_path())?.checkpoint_and_close()?;
         JsonRepositoryCodec::write_snapshot_to_new_directory(
             initial_snapshot(),
             &self.repository_dir,
-        )?;
-        Ok(())
+        )
     }
 
     fn acquire_lock(&self, mode: LockMode) -> RepositoryResult<RuntimeLock> {
@@ -374,13 +358,6 @@ impl ArcanaRuntime {
             }
         }
     }
-}
-
-fn is_unmodified_legacy_basic_pack(pack: &crate::domain::Pack) -> bool {
-    let mut legacy = basic_pack();
-    legacy.manifest.schema_version = crate::domain::LEGACY_PACK_SCHEMA_VERSION;
-    legacy.derived_values = None;
-    pack == &legacy
 }
 
 fn initial_snapshot() -> SyncedRepositorySnapshot {
@@ -641,36 +618,6 @@ mod tests {
                     panic!("nickname must be scalar");
                 };
                 assert_eq!(nickname.value, json!("Alice"));
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn upgrades_only_the_unmodified_legacy_basic_pack() {
-        let directory = tempfile::tempdir().unwrap();
-        let runtime_dir = directory.path().join("runtime");
-        let repository_dir = directory.path().join("repository");
-        let mut snapshot = initial_snapshot();
-        let legacy = snapshot.packs.get_mut(BASIC_PACK_ID).unwrap();
-        legacy.manifest.schema_version = crate::domain::LEGACY_PACK_SCHEMA_VERSION;
-        legacy.derived_values = None;
-        JsonRepositoryCodec::write_snapshot_to_new_directory(snapshot, &repository_dir).unwrap();
-
-        let runtime = ArcanaRuntime::new_with_repository(&runtime_dir, &repository_dir).unwrap();
-        runtime.initialize().unwrap();
-        runtime
-            .with_repository(|repository| {
-                let snapshot = repository.load_synced_snapshot()?;
-                let basic = &snapshot.packs[BASIC_PACK_ID];
-                assert_eq!(
-                    basic.manifest.schema_version,
-                    crate::domain::PACK_SCHEMA_VERSION
-                );
-                assert_eq!(
-                    basic.derived_values.as_ref().unwrap().values[0].id,
-                    "identity.game_days"
-                );
                 Ok(())
             })
             .unwrap();

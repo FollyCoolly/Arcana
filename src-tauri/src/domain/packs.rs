@@ -1,8 +1,7 @@
 use super::{
     is_portable_asset_path, is_snake_case_id, split_scoped_id, AchievementFile, DerivedValueFile,
     DimensionFile, FormulaValue, RecordDefinition, RecordDefinitionFile, SkillFile, Validate,
-    ValidationResult, Validator, ValueType, LEGACY_PACK_SCHEMA_VERSION, PACK_SCHEMA_VERSION,
-    SCHEMA_VERSION,
+    ValidationResult, Validator, ValueType, PACK_SCHEMA_VERSION, REPOSITORY_SCHEMA_VERSION,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -19,7 +18,7 @@ impl Validate for ArcanaManifest {
     fn validate(&self) -> ValidationResult {
         let mut validator = Validator::default();
         validator.require(
-            self.schema_version == SCHEMA_VERSION,
+            self.schema_version == REPOSITORY_SCHEMA_VERSION,
             "unsupported_repository_schema",
             "schema_version",
             "repository schema_version is not supported",
@@ -64,10 +63,7 @@ impl Validate for PackManifest {
     fn validate(&self) -> ValidationResult {
         let mut validator = Validator::default();
         validator.require(
-            matches!(
-                self.schema_version,
-                LEGACY_PACK_SCHEMA_VERSION | PACK_SCHEMA_VERSION
-            ),
+            self.schema_version == PACK_SCHEMA_VERSION,
             "unsupported_pack_schema",
             "schema_version",
             "Pack schema_version is not supported",
@@ -136,12 +132,6 @@ impl Validate for Pack {
         }
         if let Some(file) = &self.derived_values {
             validator.merge("derived-values.json", file.validate());
-            validator.require(
-                self.manifest.schema_version >= PACK_SCHEMA_VERSION,
-                "derived_values_require_pack_schema_v2",
-                "manifest.schema_version",
-                "derived-values.json requires Pack schema_version 2",
-            );
         }
         if let Some(file) = &self.dimensions {
             validator.merge("dimensions.json", file.validate());
@@ -526,7 +516,7 @@ mod tests {
     fn base_pack() -> Pack {
         Pack {
             manifest: PackManifest {
-                schema_version: LEGACY_PACK_SCHEMA_VERSION,
+                schema_version: PACK_SCHEMA_VERSION,
                 id: "cooking".to_string(),
                 name: "Cooking".to_string(),
                 description: None,
@@ -615,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn derived_values_require_v2_and_type_safe_formulas() {
+    fn derived_values_require_type_safe_formulas() {
         let mut pack = base_pack();
         pack.derived_values = Some(DerivedValueFile {
             values: vec![DerivedValueDefinition {
@@ -639,9 +629,6 @@ mod tests {
             }));
 
         let errors = pack.validate().unwrap_err().into_issues();
-        assert!(errors
-            .iter()
-            .any(|issue| issue.code == "derived_values_require_pack_schema_v2"));
         assert!(errors
             .iter()
             .any(|issue| issue.code == "derived_expression_type_error"));

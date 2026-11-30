@@ -1,4 +1,4 @@
-# Arcana Pack command contract v1 / Pack schema v2
+# Arcana Pack command contract v1 / Pack schema v1
 
 Use the canonical [complete PackContent fixture](../../../fixtures/contract-v1/pack-content.json). The Rust process tests exercise the same file; prefer it over reconstructing field names from memory.
 
@@ -28,7 +28,7 @@ The minimal valid PackContent contains only a manifest:
 ```json
 {
   "manifest": {
-    "schema_version": 2,
+    "schema_version": 1,
     "id": "programming",
     "name": "Programming"
   }
@@ -41,7 +41,7 @@ Only `manifest` is required. `record_definitions`, `derived_values`, `dimensions
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "machine_learning",
   "name": "Machine Learning",
   "description": "Optional nonblank description.",

@@ -19,12 +19,15 @@ pub struct DataRepository {
 }
 
 enum SemanticStore {
-    Directory(PathBuf),
+    Directory {
+        path: PathBuf,
+        cached: SyncedRepositorySnapshot,
+    },
     Memory(SyncedRepositorySnapshot),
 }
 
 enum LocalStore {
-    File(PathBuf),
+    File { path: PathBuf, cached: LocalState },
     Memory(LocalState),
 }
 
@@ -35,13 +38,29 @@ impl DataRepository {
         local_state_path: impl Into<PathBuf>,
     ) -> RepositoryResult<Self> {
         let repository_dir = repository_dir.into();
-        JsonRepositoryCodec::read_semantic_directory(&repository_dir)?;
+        let semantic = JsonRepositoryCodec::read_semantic_directory(&repository_dir)?;
+        Self::open_with_semantic(database_path, repository_dir, semantic, local_state_path)
+    }
+
+    pub fn open_with_semantic(
+        database_path: impl AsRef<Path>,
+        repository_dir: impl Into<PathBuf>,
+        semantic: SyncedRepositorySnapshot,
+        local_state_path: impl Into<PathBuf>,
+    ) -> RepositoryResult<Self> {
+        let repository_dir = repository_dir.into();
         let local_state_path = local_state_path.into();
-        read_local_state(&local_state_path)?;
+        let local_state = read_local_state(&local_state_path)?;
         Ok(Self {
             records: RecordRepository::open(database_path)?,
-            semantic: SemanticStore::Directory(repository_dir),
-            local: LocalStore::File(local_state_path),
+            semantic: SemanticStore::Directory {
+                path: repository_dir,
+                cached: semantic_only(semantic),
+            },
+            local: LocalStore::File {
+                path: local_state_path,
+                cached: local_state,
+            },
         })
     }
 
@@ -58,7 +77,7 @@ impl DataRepository {
     }
 
     fn load_snapshot(&self) -> RepositoryResult<SyncedRepositorySnapshot> {
-        let mut snapshot = self.semantic.load()?;
+        let mut snapshot = self.semantic.load();
         snapshot.records = self.records.load_records()?;
         snapshot.validate().map_err(RepositoryError::validation)?;
         Ok(snapshot)
@@ -66,18 +85,17 @@ impl DataRepository {
 }
 
 impl SemanticStore {
-    fn load(&self) -> RepositoryResult<SyncedRepositorySnapshot> {
+    fn load(&self) -> SyncedRepositorySnapshot {
         match self {
-            Self::Directory(path) => JsonRepositoryCodec::read_semantic_directory(path),
-            Self::Memory(snapshot) => Ok(snapshot.clone()),
+            Self::Directory { cached, .. } | Self::Memory(cached) => cached.clone(),
         }
     }
 
     fn save(&mut self, snapshot: SyncedRepositorySnapshot) -> RepositoryResult<()> {
         let snapshot = semantic_only(snapshot);
         match self {
-            Self::Directory(path) => {
-                JsonRepositoryCodec::update_semantic_directory(path, snapshot)?;
+            Self::Directory { path, cached } => {
+                *cached = JsonRepositoryCodec::update_semantic_directory(path, snapshot)?;
             }
             Self::Memory(stored) => *stored = snapshot,
         }
@@ -86,16 +104,18 @@ impl SemanticStore {
 }
 
 impl LocalStore {
-    fn load(&self) -> RepositoryResult<LocalState> {
+    fn load(&self) -> LocalState {
         match self {
-            Self::File(path) => read_local_state(path),
-            Self::Memory(state) => Ok(state.clone()),
+            Self::File { cached, .. } | Self::Memory(cached) => cached.clone(),
         }
     }
 
     fn save(&mut self, state: &LocalState) -> RepositoryResult<()> {
         match self {
-            Self::File(path) => write_local_state(path, state)?,
+            Self::File { path, cached } => {
+                write_local_state(path, state)?;
+                *cached = state.clone();
+            }
             Self::Memory(stored) => *stored = state.clone(),
         }
         Ok(())
@@ -112,15 +132,15 @@ impl ArcanaRepositoryReader for DataRepository {
     }
 
     fn list_mission_suggestions(&self) -> RepositoryResult<Vec<MissionSuggestion>> {
-        Ok(self.local.load()?.mission_suggestions)
+        Ok(self.local.load().mission_suggestions)
     }
 
     fn status_dimension_selection(&self) -> RepositoryResult<Vec<StatusDimensionSelection>> {
-        Ok(self.local.load()?.status_dimension_selection)
+        Ok(self.local.load().status_dimension_selection)
     }
 
     fn dashboard_mission_selections(&self) -> RepositoryResult<DashboardMissionSelections> {
-        Ok(self.local.load()?.dashboard_mission_selections)
+        Ok(self.local.load().dashboard_mission_selections)
     }
 }
 
@@ -132,7 +152,7 @@ impl ArcanaRepository for DataRepository {
 
     fn begin_transaction(&mut self) -> RepositoryResult<Self::Transaction<'_>> {
         let snapshot = self.load_snapshot()?;
-        let local_state = self.local.load()?;
+        let local_state = self.local.load();
         let original_semantic = semantic_only(snapshot.clone());
         let original_local = local_state.clone();
         let record_transaction = self.records.begin_transaction()?;
@@ -637,4 +657,58 @@ fn not_found(entity: &str, id: &str) -> RepositoryError {
         RepositoryErrorCode::NotFound,
         format!("{entity} '{id}' was not found"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::basic_pack;
+    use crate::domain::{MissionStatus, Pack};
+
+    #[test]
+    fn directory_repository_reuses_cached_semantic_snapshot_and_updates_on_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("arcana.sqlite3");
+        let repo_dir = dir.path().join("repository");
+        let local_path = dir.path().join("local-state.json");
+
+        let mut initial = empty_semantic_snapshot();
+        let basic: Pack = basic_pack();
+        initial
+            .manifest
+            .enabled_pack_ids
+            .push(basic.manifest.id.clone());
+        initial.packs.insert(basic.manifest.id.clone(), basic);
+        let written =
+            JsonRepositoryCodec::write_snapshot_to_new_directory(initial, &repo_dir).unwrap();
+
+        let mut repo =
+            DataRepository::open_with_semantic(&db_path, &repo_dir, written, &local_path).unwrap();
+
+        // Repeated reads inside one open DataRepository use the cached semantic snapshot.
+        let first = repo.load_synced_snapshot().unwrap();
+        let second = repo.load_synced_snapshot().unwrap();
+        assert_eq!(first, second);
+
+        // Committing a semantic mutation updates both disk and the in-memory cache.
+        let mut tx = repo.begin_transaction().unwrap();
+        tx.put_mission(Mission {
+            id: "m1".to_string(),
+            title: "Cached Mission".to_string(),
+            description: None,
+            status: MissionStatus::Active,
+            progress: Some(10),
+            difficulty: None,
+            deadline: None,
+            parent_id: None,
+            created_at: "2026-08-01T00:00:00+08:00".to_string(),
+            completed_at: None,
+        })
+        .unwrap();
+        tx.commit().unwrap();
+
+        let after_commit = repo.load_synced_snapshot().unwrap();
+        assert_eq!(after_commit.missions.as_ref().unwrap().missions.len(), 1);
+        assert_eq!(after_commit.missions.as_ref().unwrap().missions[0].id, "m1");
+    }
 }

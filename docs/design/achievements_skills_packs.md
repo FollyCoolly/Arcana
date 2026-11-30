@@ -197,7 +197,7 @@ Pack 目录保持平铺：
 packs/<pack_id>/
 ├── manifest.json
 ├── record-definitions.json   # 可选
-├── derived-values.json       # 可选，schema v2
+├── derived-values.json       # 可选
 ├── dimensions.json           # 可选
 ├── achievements.json         # 可选
 ├── skills.json               # 可选
@@ -208,7 +208,7 @@ packs/<pack_id>/
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "id": "cooking",
   "name": "烹饪",
   "description": "记录并拓展烹饪能力。",
@@ -229,7 +229,7 @@ packs/<pack_id>/
 - manifest 不保存 enabled、official、安装路径、远端地址、凭证、内容版本或更新时间。
 - 未定义字段一律拒绝。
 
-`arcana.json.enabled_pack_ids` 是唯一启用状态来源。所有 Pack 无论是否启用都必须通过自身 Schema 和内部引用校验；只有已启用 Pack 参与 RecordDefinition/DerivedValue 兼容合并和运行时内容查询。Pack schema v1 仍可读取，但不能包含 `derived-values.json`；新 scaffold 使用 schema v2。
+`arcana.json.enabled_pack_ids` 是唯一启用状态来源。所有 Pack 无论是否启用都必须通过自身 Schema 和内部引用校验；只有已启用 Pack 参与 RecordDefinition/DerivedValue 兼容合并和运行时内容查询。所有 Pack 均使用统一的 schema v1（含可选的 `derived-values.json`）。
 
 ## 12. `achievements.json`
 

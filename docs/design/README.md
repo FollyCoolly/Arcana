@@ -34,7 +34,7 @@
 
 - Rust Domain Model、验证器、Application Commands 与 composite `DataRepository` 已实现。
 - JSON repository 是 Pack/Definition/语义用户状态的运行时权威源。
-- SQLite Schema v2 只包含 Record 表、migration 与 sync metadata。
+- SQLite Schema v1 只包含 Record 表、migration 与 sync metadata。
 - 多操作 batch 只支持 Record mutation。
 - 确定性 JSON import/export 已实现；Git pull/commit/push 编排尚未实现。
-- 旧 SQLite Schema v1 在首次打开时会把仍有用的语义/本机数据升级到新存储边界，再迁移为 v2；更早的旧版应用 JSON 不迁移。
+- 不迁移更早的旧版应用 JSON。
