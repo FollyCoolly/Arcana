@@ -12,6 +12,16 @@
         MissionSuggestion,
     } from "$lib/types/mission";
     import { dataCommandErrorMessage } from "$lib/types/data_platform";
+    import {
+        MISSION_DASHBOARD_SLOTS as DASHBOARD_SLOTS,
+        MISSION_SORT_OPTIONS as SORT_OPTIONS,
+        cycleMissionSortIndex,
+        formatDifficultyGrade as difficultyGrade,
+        formatMissionStatusLabel as statusLabel,
+        getMissionSortCarousel,
+        sortMissions,
+        sortProposedMissions,
+    } from "$lib/utils/missions";
 
     let {
         onBack,
@@ -39,67 +49,18 @@
     let phanSelectedIndex = $state(0);
     let phanDetailMission = $state<MissionSuggestion | null>(null);
 
-    type SortOption = { key: string; label: string };
-    const SORT_OPTIONS: SortOption[] = [
-        { key: "newest", label: "Pubtime" },
-        { key: "status", label: "State" },
-        { key: "difficulty", label: "Difficulty" },
-    ];
-
     // Carousel: compute visible order so active is always in the center
     // Returns [leftIndex, centerIndex, rightIndex]
-    let sortCarousel = $derived.by(() => {
-        const len = SORT_OPTIONS.length;
-        const center = sortIndex;
-        const left = (center - 1 + len) % len;
-        const right = (center + 1) % len;
-        return [left, center, right] as const;
-    });
-
-    const STATUS_ORDER: Record<string, number> = {
-        active: 0,
-        completed: 1,
-        archived: 2,
-    };
-
-    const DIFFICULTY_ORDER: Record<string, number> = {
-        S: 0,
-        A: 1,
-        B: 2,
-        C: 3,
-        D: 4,
-    };
+    let sortCarousel = $derived(getMissionSortCarousel(sortIndex));
 
     let proposedMissions = $derived(
-        [...(missionData?.suggestions ?? [])].sort((a, b) =>
-            b.generated_at.localeCompare(a.generated_at),
-        ),
+        sortProposedMissions(missionData?.suggestions ?? []),
     );
 
     let sortedMissions = $derived.by(() => {
         if (!missionData) return [];
-        const list = [...missionData.missions];
         const opt = SORT_OPTIONS[sortIndex];
-        switch (opt.key) {
-            case "newest":
-                return list.sort((a, b) =>
-                    (b.created_at ?? "").localeCompare(a.created_at ?? ""),
-                );
-            case "status":
-                return list.sort(
-                    (a, b) =>
-                        (STATUS_ORDER[a.status] ?? 9) -
-                        (STATUS_ORDER[b.status] ?? 9),
-                );
-            case "difficulty":
-                return list.sort(
-                    (a, b) =>
-                        (DIFFICULTY_ORDER[a.difficulty ?? ""] ?? 99) -
-                        (DIFFICULTY_ORDER[b.difficulty ?? ""] ?? 99),
-                );
-            default:
-                return list;
-        }
+        return sortMissions(missionData.missions, opt.key);
     });
 
     // Clamp selectedIndex when list changes
@@ -135,8 +96,7 @@
     }
 
     function cycleSort(dir: number) {
-        sortIndex =
-            (sortIndex + dir + SORT_OPTIONS.length) % SORT_OPTIONS.length;
+        sortIndex = cycleMissionSortIndex(sortIndex, dir);
         selectedIndex = 0;
         detailMission = null;
     }
@@ -152,35 +112,8 @@
         actionError = null;
     }
 
-    function difficultyGrade(difficulty?: string): string {
-        return difficulty ?? "--";
-    }
-
-    function statusLabel(status: string): string {
-        switch (status) {
-            case "active":
-                return "ACTIVE";
-            case "completed":
-                return "CLEAR!";
-            case "archived":
-                return "ARCHIVED";
-            default:
-                return status.toUpperCase();
-        }
-    }
-
     let updating = $state(false);
     let actionError = $state<string | null>(null);
-
-    const DASHBOARD_SLOTS: {
-        slot: DashboardMissionSlot;
-        label: string;
-    }[] = [
-        { slot: "countdown", label: "Countdown" },
-        { slot: "progress", label: "Progress" },
-        { slot: "hint_1", label: "Hint 1" },
-        { slot: "hint_2", label: "Hint 2" },
-    ];
 
     async function refreshAfterMutation() {
         const [dashboard, menuDashboard] = await Promise.all([

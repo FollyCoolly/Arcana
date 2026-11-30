@@ -4,11 +4,22 @@
     import KeyHint from "$lib/KeyHint.svelte";
     import PromptWord from "$lib/PromptWord.svelte";
     import MenuItem from "$lib/MenuItem.svelte";
-    import type { LetterConfig } from "$lib/MenuItem.svelte";
     import type { ItemData, ItemWithComputed } from "$lib/types/item";
-
-    type SortKey = "name" | "days_owned" | "price" | "daily_cost";
-    type SortDir = "asc" | "desc";
+    import {
+        filterAndSortItems,
+        formatItemExtraValue as formatExtraValue,
+        getItemCategoryLabel as getCategoryLabel,
+        getItemClipPath,
+        getItemPillContent,
+        getItemWidthPercent,
+        nextItemSort,
+        type ItemSortDir as SortDir,
+        type ItemSortKey as SortKey,
+    } from "$lib/utils/items";
+    import {
+        applySelectionQuad,
+        buildLetterConfigs as getSourceLetterConfigs,
+    } from "$lib/utils/p5Ui";
 
     let { onBack }: { onBack: () => void } = $props();
 
@@ -28,12 +39,9 @@
     let sortDir = $state<SortDir>("asc");
 
     function toggleSort(key: SortKey) {
-        if (sortKey === key) {
-            sortDir = sortDir === "asc" ? "desc" : "asc";
-        } else {
-            sortKey = key;
-            sortDir = "asc";
-        }
+        const next = nextItemSort(sortKey, sortDir, key);
+        sortKey = next.sortKey;
+        sortDir = next.sortDir;
         selectedIndex = 0;
         selectedItem = null;
     }
@@ -46,95 +54,7 @@
     function getPillContent(
         item: ItemWithComputed,
     ): { main: string; unit: string } | null {
-        if (sortKey === "name") return null;
-        if (sortKey === "days_owned") {
-            if (item.days_owned === null || item.days_owned === undefined)
-                return { main: "D", unit: "—" };
-            return { main: "D", unit: String(item.days_owned) };
-        }
-        if (sortKey === "price") {
-            if (item.price === null || item.price === undefined)
-                return { main: "￥", unit: "—" };
-            return { main: "￥", unit: formatMoney(item.price) };
-        }
-        if (sortKey === "daily_cost") {
-            if (item.daily_cost === null || item.daily_cost === undefined)
-                return { main: "￥", unit: "—" };
-            return { main: "￥", unit: formatMoney(item.daily_cost) };
-        }
-        return null;
-    }
-
-    function formatMoney(n: number): string {
-        if (n >= 100) return Math.round(n).toLocaleString("en-US");
-        if (n >= 10) return n.toFixed(1);
-        return n.toFixed(2);
-    }
-
-    /* ── Category label mapping (Chinese → English for MenuItem display) ── */
-    const CATEGORY_LABELS: Record<string, string> = {
-        衣物: "WEAR",
-        鞋子: "SHOES",
-        配饰: "GEAR",
-        电子产品: "TECH",
-        生活电器: "HOME",
-        手办: "FIGS",
-        家具: "DECO",
-        实体书: "BOOKS",
-        专辑: "DISC",
-    };
-
-    function getCategoryLabel(name: string): string {
-        return CATEGORY_LABELS[name] ?? name;
-    }
-
-    /* ── Category sidebar: letter configs + quad effect ── */
-    const QUAD_CONFIGS: { rot: number; clip: string }[] = [
-        { rot: -8, clip: "polygon(3% 5%, 97% 0%, 95% 95%, 1% 100%)" },
-        { rot: -4, clip: "polygon(1% 8%, 99% 2%, 97% 92%, 3% 98%)" },
-        { rot: -1, clip: "polygon(2% 0%, 98% 6%, 96% 96%, 0% 88%)" },
-        { rot: 1, clip: "polygon(0% 6%, 98% 0%, 100% 94%, 2% 100%)" },
-        { rot: 3, clip: "polygon(1% 4%, 97% 0%, 100% 90%, 3% 96%)" },
-        { rot: -2, clip: "polygon(0% 8%, 99% 0%, 100% 100%, 2% 92%)" },
-    ];
-
-    const letterCache = new Map<string, LetterConfig[]>();
-
-    function getSourceLetterConfigs(
-        name: string,
-        index: number,
-    ): LetterConfig[] {
-        const key = `${index}:${name}`;
-        if (letterCache.has(key)) return letterCache.get(key)!;
-        const SIZES = [
-            "0.75em",
-            "0.82em",
-            "0.88em",
-            "0.92em",
-            "1.0em",
-            "1.08em",
-            "1.15em",
-        ];
-        const OFFSETS = [-3, -2, -1, 0, 1, 2, 3, 4];
-        const ROTATES = [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5];
-        const letters: LetterConfig[] = name.split("").map((char, i) => {
-            if (char === " ")
-                return { char: " ", size: "0.5em", yOffset: 0, rotate: 0 };
-            const seed = index * 37 + i * 13;
-            const colorVariant = (seed * 3) % 5;
-            return {
-                char,
-                size: SIZES[seed % SIZES.length],
-                yOffset: OFFSETS[(seed * 7) % OFFSETS.length],
-                rotate: ROTATES[(seed * 11) % ROTATES.length],
-                weight: i === 0 ? 800 : 700,
-                color: colorVariant === 0 ? ("black" as const) : undefined,
-                outline: colorVariant === 0 && seed % 2 === 0,
-                rounded: colorVariant === 0 && seed % 2 !== 0,
-            };
-        });
-        letterCache.set(key, letters);
-        return letters;
+        return getItemPillContent(item, sortKey);
     }
 
     $effect(() => {
@@ -143,56 +63,8 @@
         const idx = itemData.stats.by_category.findIndex(
             (c) => c.name === itemFilterCategory,
         );
-        if (idx < 0) return;
-        const btn = catBtnRefs[idx];
-        if (!btn) return;
-        const btnRect = btn.getBoundingClientRect();
-        const containerRect = catNavRef.getBoundingClientRect();
-        const centerX = btnRect.left + btnRect.width / 2 - containerRect.left;
-        const centerY = btnRect.top + btnRect.height / 2 - containerRect.top;
-        const quadW = btn.offsetWidth * 1.5;
-        const quadH = btn.offsetHeight * 1.3;
-        const cfg = QUAD_CONFIGS[idx % QUAD_CONFIGS.length];
-        catNavRef.style.setProperty("--cat-quad-x", `${centerX - quadW / 2}px`);
-        catNavRef.style.setProperty("--cat-quad-y", `${centerY - quadH / 2}px`);
-        catNavRef.style.setProperty("--cat-quad-w", `${quadW}px`);
-        catNavRef.style.setProperty("--cat-quad-h", `${quadH}px`);
-        catNavRef.style.setProperty("--cat-quad-rot", `${cfg.rot}deg`);
-        catNavRef.style.setProperty("--cat-quad-clip", cfg.clip);
+        applySelectionQuad(catNavRef, catBtnRefs[idx], idx, "--cat-quad");
     });
-
-    /* ── Deterministic hash for per-item visual variation ── */
-    function itemHash(s: string): number {
-        let h = 0;
-        for (let i = 0; i < s.length; i++)
-            h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-        return ((h >>> 0) % 10000) / 10000;
-    }
-
-    function getItemWidthPercent(item: ItemWithComputed): number {
-        const nameLen = Math.min(item.name.length, 20);
-        const base = 49 + (nameLen / 20) * 2;
-        const jitter = (itemHash(item.id) - 0.5) * 2;
-        return Math.max(48, Math.min(52, base + jitter));
-    }
-
-    function getItemClipPath(item: ItemWithComputed): string {
-        const h1 = itemHash(item.id + "_rt");
-        const h2 = itemHash(item.id + "_rb");
-        const h3 = itemHash(item.id + "_rs");
-        const h4 = itemHash(item.id + "_rx");
-        // Trapezoid: narrow left edge, wide right edge (radiating from left)
-        const leftInset = 10 + h3 * 4; // 10-14% from top/bottom
-        // Right edge Y: per-item variation
-        const rtY = h1 * 10; // 0% – 10%
-        const rbY = 90 + h2 * 10; // 90% – 100%
-        // Right edge X: slanted (one corner pulled inward 5-15%)
-        const slant = 1 + h4 * 2; // 1% – 3% inset
-        const topPulled = h4 > 0.5;
-        const rtX = topPulled ? 100 - slant : 100;
-        const rbX = topPulled ? 100 : 100 - slant;
-        return `polygon(0% ${leftInset.toFixed(1)}%, ${rtX.toFixed(1)}% ${rtY.toFixed(1)}%, ${rbX.toFixed(1)}% ${rbY.toFixed(1)}%, 0% ${(100 - leftInset).toFixed(1)}%)`;
-    }
 
     /* ── Scroll-driven radial fan effect ── */
     let rafId = 0;
@@ -279,40 +151,12 @@
 
     function getFilteredSortedItems(): ItemWithComputed[] {
         if (!itemData) return [];
-        const items = itemFilterCategory
-            ? itemData.items.filter((i) => i.category === itemFilterCategory)
-            : itemData.items;
-        const dir = sortDir === "asc" ? 1 : -1;
-        const nullsLast = (v: number | null) =>
-            v === null || v === undefined ? Number.POSITIVE_INFINITY : v;
-        return [...items].sort((a, b) => {
-            if (sortKey === "name") {
-                return dir * a.name.localeCompare(b.name, "zh-CN");
-            }
-            if (sortKey === "days_owned") {
-                return (
-                    dir * (nullsLast(a.days_owned) - nullsLast(b.days_owned))
-                );
-            }
-            if (sortKey === "price") {
-                return dir * (nullsLast(a.price) - nullsLast(b.price));
-            }
-            if (sortKey === "daily_cost") {
-                return (
-                    dir * (nullsLast(a.daily_cost) - nullsLast(b.daily_cost))
-                );
-            }
-            return 0;
-        });
-    }
-
-    function formatExtraValue(val: unknown): string {
-        if (val === null || val === undefined) return "—";
-        if (typeof val === "string") return val;
-        if (typeof val === "number") return String(val);
-        if (typeof val === "boolean") return val ? "是" : "否";
-        if (Array.isArray(val)) return val.join(", ");
-        return JSON.stringify(val);
+        return filterAndSortItems(
+            itemData.items,
+            itemFilterCategory,
+            sortKey,
+            sortDir,
+        );
     }
 
     function handleKeydown(event: KeyboardEvent) {

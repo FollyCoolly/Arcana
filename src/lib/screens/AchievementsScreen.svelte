@@ -4,19 +4,28 @@
     import CallingCardText from "$lib/CallingCardText.svelte";
 
     import MenuItem from "$lib/MenuItem.svelte";
-    import type { LetterConfig } from "$lib/MenuItem.svelte";
     import type {
         AchievementData,
         Achievement,
-        Difficulty,
         PackAchievements,
     } from "$lib/types/achievement";
     import KeyHint from "$lib/KeyHint.svelte";
     import PromptWord from "$lib/PromptWord.svelte";
     import { dataCommandErrorMessage } from "$lib/types/data_platform";
-
-    type SortKey = "default" | "name" | "difficulty" | "unlocked";
-    type SortDir = "asc" | "desc";
+    import {
+        ACHIEVEMENT_DIFFICULTIES as DIFFICULTIES,
+        filterAndSortAchievements,
+        formatDifficultyLabel as getDifficultyLabel,
+        getAchievementSortIndicator,
+        isAchievementAchieved,
+        nextAchievementSort,
+        type AchievementSortDir as SortDir,
+        type AchievementSortKey as SortKey,
+    } from "$lib/utils/achievements";
+    import {
+        applySelectionQuad,
+        buildLetterConfigs as getPackLetterConfigs,
+    } from "$lib/utils/p5Ui";
 
     let {
         onBack,
@@ -43,125 +52,26 @@
     let packBtnRefs = $state<(HTMLButtonElement | undefined)[]>([]);
 
     // Filter & sort state
-    let selectedDifficulties = $state<Set<string>>(
-        new Set([
-            "beginner",
-            "intermediate",
-            "advanced",
-            "expert",
-            "legendary",
-        ]),
-    );
+    let selectedDifficulties = $state<Set<string>>(new Set(DIFFICULTIES));
     let showUnlockedOnly = $state(false);
     let sortKey = $state<SortKey>("unlocked");
     let sortDir = $state<SortDir>("asc");
-
-    const DIFFICULTIES: Difficulty[] = [
-        "beginner",
-        "intermediate",
-        "advanced",
-        "expert",
-        "legendary",
-    ];
-
-    const PACK_QUAD_CONFIGS: { rot: number; clip: string }[] = [
-        { rot: -8, clip: "polygon(3% 5%, 97% 0%, 95% 95%, 1% 100%)" },
-        { rot: -4, clip: "polygon(1% 8%, 99% 2%, 97% 92%, 3% 98%)" },
-        { rot: -1, clip: "polygon(2% 0%, 98% 6%, 96% 96%, 0% 88%)" },
-        { rot: 1, clip: "polygon(0% 6%, 98% 0%, 100% 94%, 2% 100%)" },
-        { rot: 3, clip: "polygon(1% 4%, 97% 0%, 100% 90%, 3% 96%)" },
-        { rot: -2, clip: "polygon(0% 8%, 99% 0%, 100% 100%, 2% 92%)" },
-    ];
-
-    // Memoized letter configs for pack names
-    const packLetterCache = new Map<string, LetterConfig[]>();
-
-    function getPackLetterConfigs(
-        packName: string,
-        packIndex: number,
-    ): LetterConfig[] {
-        const key = `${packIndex}:${packName}`;
-        if (packLetterCache.has(key)) return packLetterCache.get(key)!;
-
-        const SIZES = [
-            "0.75em",
-            "0.82em",
-            "0.88em",
-            "0.92em",
-            "1.0em",
-            "1.08em",
-            "1.15em",
-        ];
-        const OFFSETS = [-3, -2, -1, 0, 1, 2, 3, 4];
-        const ROTATES = [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5];
-
-        const letters: LetterConfig[] = packName.split("").map((char, i) => {
-            if (char === " ")
-                return { char: " ", size: "0.5em", yOffset: 0, rotate: 0 };
-            const seed = packIndex * 37 + i * 13;
-            const colorVariant = (seed * 3) % 5;
-            return {
-                char,
-                size: SIZES[seed % SIZES.length],
-                yOffset: OFFSETS[(seed * 7) % OFFSETS.length],
-                rotate: ROTATES[(seed * 11) % ROTATES.length],
-                weight: i === 0 ? 800 : 700,
-                color: colorVariant === 0 ? ("black" as const) : undefined,
-                outline: colorVariant === 0 && seed % 2 === 0,
-                rounded: colorVariant === 0 && seed % 2 !== 0,
-            };
-        });
-
-        packLetterCache.set(key, letters);
-        return letters;
-    }
-
-    const DIFFICULTY_ORDER: Record<string, number> = {
-        beginner: 0,
-        intermediate: 1,
-        advanced: 2,
-        expert: 3,
-        legendary: 4,
-    };
 
     // Derived: filtered + sorted achievements
     let filteredAchievements = $derived.by((): Achievement[] => {
         const pack = achievementData?.packs[selectedPackIndex];
         if (!pack) return [];
-        const filtered = pack.achievements.filter((a) => {
-            if (
-                selectedDifficulties.size > 0 &&
-                !selectedDifficulties.has(a.difficulty)
-            )
-                return false;
-            if (showUnlockedOnly && !isAchieved(a.id))
-                return false;
-            return true;
-        });
-
-        if (sortKey === "default") return filtered;
-
-        const dir = sortDir === "asc" ? 1 : -1;
-        return filtered.toSorted((a, b) => {
-            if (sortKey === "name") return dir * a.name.localeCompare(b.name);
-            if (sortKey === "difficulty")
-                return (
-                    dir *
-                    ((DIFFICULTY_ORDER[a.difficulty] ?? 0) -
-                        (DIFFICULTY_ORDER[b.difficulty] ?? 0))
-                );
-            if (sortKey === "unlocked") {
-                const ua = isAchieved(a.id) ? 1 : 0;
-                const ub = isAchieved(b.id) ? 1 : 0;
-                return dir * (ub - ua);
-            }
-            return 0;
-        });
+        return filterAndSortAchievements(
+            pack.achievements,
+            achievementData?.progress,
+            {
+                selectedDifficulties,
+                showUnlockedOnly,
+                sortKey,
+                sortDir,
+            },
+        );
     });
-
-    function getDifficultyLabel(difficulty: string): string {
-        return difficulty.charAt(0).toUpperCase() + difficulty.slice(1);
-    }
 
     function resetFilters() {
         selectedDifficulties = new Set(DIFFICULTIES);
@@ -171,22 +81,13 @@
     }
 
     function toggleSort(key: SortKey) {
-        if (sortKey === key) {
-            if (sortDir === "asc") {
-                sortDir = "desc";
-            } else {
-                sortKey = "default";
-                sortDir = "asc";
-            }
-        } else {
-            sortKey = key;
-            sortDir = "asc";
-        }
+        const next = nextAchievementSort(sortKey, sortDir, key);
+        sortKey = next.sortKey;
+        sortDir = next.sortDir;
     }
 
     function getSortIndicator(key: SortKey): string {
-        if (sortKey !== key) return "";
-        return sortDir === "asc" ? " ▲" : " ▼";
+        return getAchievementSortIndicator(sortKey, sortDir, key);
     }
 
     function selectPack(index: number) {
@@ -206,7 +107,7 @@
     }
 
     function isAchieved(achievementId: string): boolean {
-        return achievementData?.progress[achievementId]?.status === "achieved";
+        return isAchievementAchieved(achievementData?.progress, achievementId);
     }
 
     function handleKeydown(event: KeyboardEvent) {
@@ -218,33 +119,12 @@
 
     // Selection quad effect for sidebar
     $effect(() => {
-        const idx = selectedPackIndex;
-        const btn = packBtnRefs[idx];
-        const container = sidebarRef;
-        if (!btn || !container) return;
-
-        const btnRect = btn.getBoundingClientRect();
-        const containerRect = container.getBoundingClientRect();
-
-        const centerX = btnRect.left + btnRect.width / 2 - containerRect.left;
-        const centerY = btnRect.top + btnRect.height / 2 - containerRect.top;
-
-        const quadW = btn.offsetWidth * 1.5;
-        const quadH = btn.offsetHeight * 1.3;
-        const cfg = PACK_QUAD_CONFIGS[idx % PACK_QUAD_CONFIGS.length];
-
-        container.style.setProperty(
-            "--pack-quad-x",
-            `${centerX - quadW / 2}px`,
+        applySelectionQuad(
+            sidebarRef,
+            packBtnRefs[selectedPackIndex],
+            selectedPackIndex,
+            "--pack-quad",
         );
-        container.style.setProperty(
-            "--pack-quad-y",
-            `${centerY - quadH / 2}px`,
-        );
-        container.style.setProperty("--pack-quad-w", `${quadW}px`);
-        container.style.setProperty("--pack-quad-h", `${quadH}px`);
-        container.style.setProperty("--pack-quad-rot", `${cfg.rot}deg`);
-        container.style.setProperty("--pack-quad-clip", cfg.clip);
     });
 
     async function loadAchievementData() {

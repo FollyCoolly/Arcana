@@ -46,17 +46,10 @@
   }
 
   function buildCardElement(skill: SkillWithLevel): HTMLDivElement {
-    const leveled = skill.level > 0;
-    const progressPct = skill.max_points > 0
-      ? (skill.points / skill.max_points) * 100
-      : 0;
-
     const el = document.createElement('div');
-    el.className = `arcana-tarot-card arcana-nebula-card${leveled ? ' arcana-tarot-card--leveled' : ''}`;
-    el.style.width = '160px';
-
     const cardImage = '/card_examples/fool.png';
     el.className = 'arcana-nebula-card arcana-nebula-image-card';
+    el.style.width = '160px';
     const titleSvg = buildCardTitleSvg(skill.definition.name, hashStr(skill.definition.id));
     el.innerHTML = `<img src="${escapeHtml(cardImage)}" alt="${escapeHtml(skill.definition.name)}" />`
       + `<div class="arcana-nebula-title-area">${titleSvg}</div>`;
