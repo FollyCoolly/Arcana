@@ -4,13 +4,14 @@ pub mod domain;
 pub mod models;
 pub mod storage;
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use sha2::{Digest, Sha256};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -35,27 +36,109 @@ mod macos {
     }
 }
 
-fn infer_referer(url: &str) -> Option<&'static str> {
-    if url.contains("doubanio.com") {
+fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+}
+
+fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
+    let first = ip.segments()[0];
+    let is_unique_local = (first & 0xfe00) == 0xfc00;
+    let is_unicast_link_local = (first & 0xffc0) == 0xfe80;
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_unique_local
+        || is_unicast_link_local
+        || ip.to_ipv4_mapped().is_some_and(is_forbidden_ipv4)
+}
+
+fn validate_proxy_url(raw: &str) -> Result<reqwest::Url, &'static str> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "invalid URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("unsupported URL scheme");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials are not allowed in proxy URL");
+    }
+    let Some(host) = url.host_str() else {
+        return Err("missing host");
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".internal")
+    {
+        return Err("forbidden host");
+    }
+    let ip_candidate = normalized.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = ip_candidate.parse::<IpAddr>() {
+        let forbidden = match ip {
+            IpAddr::V4(v4) => is_forbidden_ipv4(v4),
+            IpAddr::V6(v6) => is_forbidden_ipv6(v6),
+        };
+        if forbidden {
+            return Err("forbidden IP address");
+        }
+    }
+    Ok(url)
+}
+
+fn infer_referer(url: &reqwest::Url) -> Option<&'static str> {
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    if host == "doubanio.com" || host.ends_with(".doubanio.com") {
         Some("https://movie.douban.com/")
     } else {
         None
     }
 }
 
-fn url_to_cache_path(cache_dir: &std::path::Path, url: &str) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    url.hash(&mut hasher);
-    let hash = hasher.finish();
-    let ext = url.rsplit('.').next().unwrap_or("jpg");
-    cache_dir.join(format!("{:016x}.{}", hash, ext))
+fn url_to_cache_path(cache_dir: &std::path::Path, url: &reqwest::Url) -> PathBuf {
+    let digest = Sha256::digest(url.as_str().as_bytes());
+    let mut hash = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hash, "{byte:02x}");
+    }
+    let ext = url
+        .path()
+        .rsplit('/')
+        .next()
+        .and_then(|segment| segment.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .filter(|ext| {
+            matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif"
+            )
+        })
+        .unwrap_or_else(|| "jpg".to_string());
+    cache_dir.join(format!("{hash}.{ext}"))
+}
+
+fn write_cache_atomically(cache_path: &std::path::Path, bytes: &[u8]) {
+    let temp_path = cache_path.with_extension(format!("{}.tmp", uuid::Uuid::now_v7()));
+    if std::fs::write(&temp_path, bytes).is_ok() && std::fs::rename(&temp_path, cache_path).is_err()
+    {
+        let _ = std::fs::remove_file(&temp_path);
+    }
 }
 
 fn do_fetch(
     client: &reqwest::blocking::Client,
-    url: &str,
+    url: &reqwest::Url,
 ) -> Result<(u16, String, Vec<u8>), String> {
-    let mut req = client.get(url);
+    let mut req = client.get(url.clone());
     if let Some(referer) = infer_referer(url) {
         req = req.header("Referer", referer);
     }
@@ -72,25 +155,34 @@ fn do_fetch(
 }
 
 fn resolve_cache_dir() -> PathBuf {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let candidates = [cwd.join("data"), cwd.join("..").join("data")];
-    for c in &candidates {
-        if c.is_dir() {
-            let cache = c.join("gallery").join(".imgcache");
-            let _ = std::fs::create_dir_all(&cache);
-            return cache;
-        }
-    }
-    let fallback = cwd.join(".imgcache");
-    let _ = std::fs::create_dir_all(&fallback);
-    fallback
+    let settings = storage::settings::load_settings();
+    let base_dir = settings
+        .runtime_dir
+        .as_deref()
+        .map(storage::settings::expand_tilde)
+        .or_else(storage::settings::default_runtime_dir)
+        .unwrap_or_else(|| std::env::temp_dir().join("arcana"));
+    let cache = base_dir.join("imgcache");
+    let _ = std::fs::create_dir_all(&cache);
+    cache
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        if let Err(reason) = validate_proxy_url(attempt.url().as_str()) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    });
     let proxy_client = Arc::new(
         reqwest::blocking::Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .timeout(Duration::from_secs(15))
+            .redirect(redirect_policy)
             .build()
             .expect("Failed to build HTTP client"),
     );
@@ -115,16 +207,28 @@ pub fn run() {
                     return;
                 }
             };
-            let original_url = percent_encoding::percent_decode_str(encoded)
+            let decoded_url = percent_encoding::percent_decode_str(encoded)
                 .decode_utf8_lossy()
                 .to_string();
+            let target_url = match validate_proxy_url(&decoded_url) {
+                Ok(url) => url,
+                Err(reason) => {
+                    responder.respond(
+                        tauri::http::Response::builder()
+                            .status(400)
+                            .body(reason.as_bytes().to_vec())
+                            .unwrap(),
+                    );
+                    return;
+                }
+            };
 
             let client = Arc::clone(&proxy_client);
             let counter = Arc::clone(&inflight);
             let cache = Arc::clone(&cache_dir);
 
             std::thread::spawn(move || {
-                let cache_path = url_to_cache_path(&cache, &original_url);
+                let cache_path = url_to_cache_path(&cache, &target_url);
 
                 // Serve from disk cache if available
                 if cache_path.exists() {
@@ -137,6 +241,7 @@ pub fn run() {
                             "png" => "image/png",
                             "webp" => "image/webp",
                             "gif" => "image/gif",
+                            "avif" => "image/avif",
                             _ => "image/jpeg",
                         };
                         responder.respond(
@@ -165,13 +270,13 @@ pub fn run() {
                     {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
 
                 // Try up to 2 times
-                let result = do_fetch(&client, &original_url).or_else(|_| {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    do_fetch(&client, &original_url)
+                let result = do_fetch(&client, &target_url).or_else(|_| {
+                    std::thread::sleep(Duration::from_secs(1));
+                    do_fetch(&client, &target_url)
                 });
 
                 counter.fetch_sub(1, Ordering::AcqRel);
@@ -179,8 +284,9 @@ pub fn run() {
                 match result {
                     Ok((status, content_type, bytes)) => {
                         // Write to cache (only for successful image responses)
-                        if status == 200 {
-                            let _ = std::fs::write(&cache_path, &bytes);
+                        if status == 200 && content_type.to_ascii_lowercase().starts_with("image/")
+                        {
+                            write_cache_atomically(&cache_path, &bytes);
                         }
                         responder.respond(
                             tauri::http::Response::builder()
@@ -191,7 +297,7 @@ pub fn run() {
                         );
                     }
                     Err(e) => {
-                        eprintln!("[imgproxy] Failed: {} — {}", original_url, e);
+                        eprintln!("[imgproxy] Failed: {} — {}", target_url, e);
                         responder.respond(
                             tauri::http::Response::builder()
                                 .status(502)
@@ -275,10 +381,6 @@ pub fn run() {
             commands::data_platform::revoke_achievement_state,
             commands::data_platform::load_skill_dashboard,
             commands::data_platform::load_pack_asset,
-            commands::data_platform::load_pack_dashboard,
-            commands::data_platform::set_pack_enabled,
-            commands::data_platform::delete_pack,
-            commands::data_platform::preview_pack_deletion,
             commands::weather::get_weather,
             commands::items::load_items,
             commands::gallery::load_gallery,
@@ -293,4 +395,92 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn validate_proxy_url_allows_public_http_and_https() {
+        assert!(
+            validate_proxy_url("https://img1.doubanio.com/view/subject/l/public/s123.jpg?v=1")
+                .is_ok()
+        );
+        assert!(validate_proxy_url("http://example.com/cover.webp").is_ok());
+    }
+
+    #[test]
+    fn validate_proxy_url_rejects_non_http_and_local_targets() {
+        for rejected in [
+            "file:///etc/passwd",
+            "ftp://example.com/image.jpg",
+            "javascript:alert(1)",
+            "http://localhost/image.jpg",
+            "http://sub.localhost/image.jpg",
+            "http://127.0.0.1/image.jpg",
+            "http://10.0.0.1/image.jpg",
+            "http://172.16.0.1/image.jpg",
+            "http://192.168.1.1/image.jpg",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/image.jpg",
+            "http://[fe80::1]/image.jpg",
+            "http://[fc00::1]/image.jpg",
+            "https://user:pass@example.com/image.jpg",
+        ] {
+            assert!(
+                validate_proxy_url(rejected).is_err(),
+                "expected '{rejected}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn infer_referer_matches_only_doubanio_hosts() {
+        let douban = validate_proxy_url(
+            "https://img9.doubanio.com/view/photo/s_ratio_poster/public/p1.webp",
+        )
+        .unwrap();
+        let apex = validate_proxy_url("https://doubanio.com/a.jpg").unwrap();
+        let spoofed_host = validate_proxy_url("https://evil-doubanio.com/a.jpg").unwrap();
+        let query_mention =
+            validate_proxy_url("https://example.com/img.jpg?ref=doubanio.com").unwrap();
+
+        assert_eq!(infer_referer(&douban), Some("https://movie.douban.com/"));
+        assert_eq!(infer_referer(&apex), Some("https://movie.douban.com/"));
+        assert_eq!(infer_referer(&spoofed_host), None);
+        assert_eq!(infer_referer(&query_mention), None);
+    }
+
+    #[test]
+    fn url_to_cache_path_uses_deterministic_sha256_and_safe_extension() {
+        let dir = Path::new("/tmp/cache");
+        let with_query =
+            validate_proxy_url("https://img1.doubanio.com/cover.PNG?size=large&v=2").unwrap();
+        let path_a = url_to_cache_path(dir, &with_query);
+        let path_b = url_to_cache_path(dir, &with_query);
+        assert_eq!(path_a, path_b);
+        assert_eq!(path_a.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(
+            path_a.file_stem().and_then(|s| s.to_str()).map(str::len),
+            Some(64)
+        );
+
+        let unknown_ext = validate_proxy_url("https://example.com/image.php?id=1").unwrap();
+        assert_eq!(
+            url_to_cache_path(dir, &unknown_ext)
+                .extension()
+                .and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+
+        let no_ext = validate_proxy_url("https://example.com/images/12345").unwrap();
+        assert_eq!(
+            url_to_cache_path(dir, &no_ext)
+                .extension()
+                .and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+    }
 }

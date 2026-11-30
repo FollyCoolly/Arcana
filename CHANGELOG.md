@@ -7,7 +7,7 @@
 - Split core persistence by ownership: live JSON now stores Packs/Definitions and synchronized semantic state, SQLite stores only Records, and runtime-local JSON stores suggestions and UI selections.
 - Added deterministic combined JSON import/export, Record-only SQLite Schema v2, and one-time migration of Schema v1 semantic/local data into the new stores.
 - Added canonical external Arcana Skills and restricted multi-operation batches to atomic Record mutations; JSON-backed mutations use individual dry-run commands.
-- Added desktop Pack management with validated write, enable, disable, delete, assets, and deletion impact previews without deleting user Records or Achievement states.
+- Added transactional Pack management (validated write, enable, disable, delete, assets, and deletion impact previews without deleting user Records or Achievement states) via `arcana-data` and the Pack Manager Skill.
 - Added Pack schema v2 DerivedValues: named, reusable, lazily evaluated formulas over Records/other DerivedValues, deterministic date evaluation, Status integration, and read-only CLI queries without new SQLite tables.
 - Changed repository Schema v2 to store global AchievementState data as deterministic per-Pack files under `achievement-states/`, keeping user state separate from replaceable Pack definitions.
 - Added runtime self-repair for a valid Record-only SQLite database whose live JSON repository is missing, preserving Records while installing the standard basic Pack.
