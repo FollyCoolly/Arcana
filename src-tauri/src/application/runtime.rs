@@ -526,6 +526,44 @@ mod tests {
     }
 
     #[test]
+    fn opens_previous_live_manifests_without_rewriting_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = ArcanaRuntime::new(directory.path().join("runtime")).unwrap();
+        runtime.initialize().unwrap();
+        let root = runtime.repository_dir().join("arcana.json");
+        let pack = runtime.repository_dir().join("packs/basic/manifest.json");
+        for path in [&root, &pack] {
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            manifest["schema_version"] = json!(2);
+            std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        }
+        let before = [std::fs::read(&root).unwrap(), std::fs::read(&pack).unwrap()];
+        runtime.ensure_initialized().unwrap();
+        let snapshot = runtime
+            .with_repository(|repo| repo.load_synced_snapshot())
+            .unwrap();
+        assert_eq!(snapshot.manifest.schema_version, SCHEMA_VERSION);
+        assert_eq!(
+            snapshot.packs["basic"].manifest.schema_version,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            before,
+            [std::fs::read(&root).unwrap(), std::fs::read(&pack).unwrap()]
+        );
+
+        let mut manifest: serde_json::Value = serde_json::from_slice(&before[0]).unwrap();
+        manifest["schema_version"] = json!(3);
+        std::fs::write(root, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let error = runtime.ensure_initialized().unwrap_err();
+        assert!(error
+            .validation_issues
+            .iter()
+            .any(|issue| issue.path == "arcana.json.schema_version"));
+    }
+
+    #[test]
     fn initializes_basic_pack_and_supports_local_commands() {
         let directory = tempfile::tempdir().unwrap();
         let runtime = ArcanaRuntime::new(directory.path().join("runtime")).unwrap();

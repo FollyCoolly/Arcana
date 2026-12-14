@@ -311,7 +311,16 @@ pub fn run() {
         .setup(|app| {
             let runtime =
                 application::ArcanaRuntime::from_settings(&storage::settings::load_settings())?;
-            runtime.ensure_initialized()?;
+            runtime.ensure_initialized().map_err(|error| {
+                let mut message = error.to_string();
+                for issue in error.validation_issues.iter().take(8) {
+                    message.push_str(&format!(
+                        "\n  {} [{}]: {}",
+                        issue.path, issue.code, issue.message
+                    ));
+                }
+                std::io::Error::other(message)
+            })?;
             app.manage(runtime);
 
             let window = app.get_webview_window("main").unwrap();

@@ -18,6 +18,8 @@
 
 完整布局与人工编辑规则见 [data_platform.md](./data_platform.md)。当前 repository Schema 与 Pack Schema 均为 `1`；遇到不支持版本必须拒绝，不能尽力猜测。
 
+仅在读取 live repository 时，兼容 `c0ff169` 之前与现行结构相同的版本 2 清单。`arcana.json` 和各 Pack 的 `manifest.json` 独立映射到内存中的版本 1，再执行完整领域校验。启动不会重写清单。新建、完整导入及导出仍使用版本 1。SQLite 的对应兼容范围见 [sqlite_storage.md](./sqlite_storage.md)。
+
 Live runtime 会直接读取 semantic managed paths：
 
 ```text

@@ -107,6 +107,12 @@ pub fn initialize_connection(connection: &mut Connection) -> Result<(), Migratio
     } else {
         load_applied_migrations(connection)?
     };
+    let applied = if is_previous_record_only_history(&applied) {
+        // Map the equivalent baseline in memory only. Preserve the audit trail.
+        BTreeMap::from([(1, ("initial".into(), migration_checksum(MIGRATIONS[0].sql)))])
+    } else {
+        applied
+    };
     validate_applied_migrations(&applied)?;
     apply_pending_migrations(connection, &applied)?;
 
@@ -183,6 +189,27 @@ fn load_applied_migrations(
         applied.insert(version, (name, checksum));
     }
     Ok(applied)
+}
+
+// SHA-256 of both SQL scripts from c0ff169^ (LF and CRLF checkouts).
+// Only the completed pair produced the current Record-only schema.
+const PREVIOUS_INITIAL: [&str; 2] = [
+    "89aef10716eeafca34bfedd5b46f24557858058722b1c94c9bf9a555f8467b75",
+    "a50934afb1645292c5445c541e1511f2da6903d8a58151ba3108ed535ee13145",
+];
+const PREVIOUS_RECORD_ONLY: [&str; 2] = [
+    "6b4b937324e0849afbc7779ce63f56b56ed8dae269e05dd24dfa46fe81059786",
+    "a77722917a756de4a97829e2966138d251952a05a6d670324350d0b1c6ab6b66",
+];
+
+fn is_previous_record_only_history(applied: &BTreeMap<i64, (String, String)>) -> bool {
+    applied.len() == 2
+        && applied.get(&1).is_some_and(|(name, hash)| {
+            name == "initial" && PREVIOUS_INITIAL.contains(&hash.as_str())
+        })
+        && applied.get(&2).is_some_and(|(name, hash)| {
+            name == "record_only" && PREVIOUS_RECORD_ONLY.contains(&hash.as_str())
+        })
 }
 
 fn validate_applied_migrations(
@@ -290,6 +317,35 @@ mod tests {
             .unwrap();
         assert_eq!(application_id, APPLICATION_ID);
         assert_eq!(version, DATABASE_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn opens_previous_record_only_history_without_changing_it() {
+        for index in 0..2 {
+            let mut connection = Connection::open_in_memory().unwrap();
+            initialize_connection(&mut connection).unwrap();
+            connection
+                .execute(
+                    "UPDATE schema_migrations SET checksum = ?1 WHERE version = 1",
+                    [PREVIOUS_INITIAL[index]],
+                )
+                .unwrap();
+            assert!(initialize_connection(&mut connection).is_err());
+            connection.execute(
+                "INSERT INTO schema_migrations VALUES (2, 'record_only', ?1, '2026-08-16T00:00:00Z')",
+                [PREVIOUS_RECORD_ONLY[index]],
+            ).unwrap();
+            let before = load_applied_migrations(&connection).unwrap();
+            initialize_connection(&mut connection).unwrap();
+            assert_eq!(load_applied_migrations(&connection).unwrap(), before);
+            connection
+                .execute(
+                    "UPDATE schema_migrations SET checksum = 'changed' WHERE version = 2",
+                    [],
+                )
+                .unwrap();
+            assert!(initialize_connection(&mut connection).is_err());
+        }
     }
 
     #[test]

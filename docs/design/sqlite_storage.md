@@ -10,6 +10,7 @@ SQLite 只负责 Records。Pack、Definition、AchievementState、Mission、Assi
 - 默认数据库：`~/.arcana/runtime/arcana.sqlite3`。
 - WAL/SHM、`arcana.lock` 与 migration 状态不进入 Git。
 - migration runner 按版本执行内置 SQL，并记录 checksum；当前版本为 1。
+- 兼容 `c0ff169` 前已完整执行 `1 initial` 和 `2 record_only` 的数据库。两条迁移的版本、名称及 SHA-256 必须全部匹配已知脚本（LF 或 CRLF）。运行时仅在内存中将这组历史视为当前基线，保留原迁移记录，并照常检查外键与完整性。只执行过旧 `initial` 的数据库不在兼容范围内。
 - Repository 启用 foreign keys、busy timeout，并在替换前 checkpoint。
 
 ## 2. Schema v1

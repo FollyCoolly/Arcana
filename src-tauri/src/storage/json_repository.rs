@@ -132,8 +132,18 @@ impl JsonRepositoryCodec {
         require_directory(source, "JSON repository root")?;
         reject_unknown_root_json(source)?;
 
-        let manifest: ArcanaManifest = read_json(&source.join(ROOT_MANIFEST), ROOT_MANIFEST)?;
-        let packs = read_packs(&source.join("packs"))?;
+        let mut manifest: ArcanaManifest = read_json(&source.join(ROOT_MANIFEST), ROOT_MANIFEST)?;
+        let mut packs = read_packs(&source.join("packs"))?;
+        // Before c0ff169 these same live formats were numbered 2. Adapt only
+        // the on-disk markers, then run all normal v1 domain checks.
+        if manifest.schema_version == 2 {
+            manifest.schema_version = crate::domain::REPOSITORY_SCHEMA_VERSION;
+        }
+        for pack in packs.values_mut() {
+            if pack.manifest.schema_version == 2 {
+                pack.manifest.schema_version = crate::domain::PACK_SCHEMA_VERSION;
+            }
+        }
         let achievement_states =
             read_achievement_states(&source.join(ACHIEVEMENT_STATES_DIRECTORY))?;
         let missions = read_optional_json(&source.join(MISSIONS), MISSIONS)?;
