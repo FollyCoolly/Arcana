@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { latestDashboard } from "$lib/utils/dashboard";
     import { invoke } from "@tauri-apps/api/core";
     import type { UnlistenFn } from "@tauri-apps/api/event";
     import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -289,6 +290,7 @@
 
     // Shared data: preloaded on mount, passed to screen components
     let statusData = $state<StatusData | null>(null);
+    let summonGeneration = 0;
     let achievementData = $state<AchievementData | null>(null);
     let missionMenuData = $state<MissionMenuDashboardData | null>(null);
 
@@ -392,14 +394,12 @@
 
         // For skills, also preload achievement data
         if (item.id === "skills" && !achievementData) {
-            try {
-                achievementData =
-                    await invoke<AchievementData>(
-                        "load_achievement_dashboard",
-                    );
-            } catch {
-                // skill screen will work without it
-            }
+            const generation = summonGeneration;
+            const data = await invoke<AchievementData>(
+                "load_achievement_dashboard",
+            ).catch(() => null);
+            if (generation !== summonGeneration || currentScreen !== "main") return;
+            achievementData = data;
         }
 
         currentScreen = item.id;
@@ -436,22 +436,22 @@
         }
     }
 
-    async function preloadStatusData() {
-        try {
-            statusData = await invoke<StatusData>("load_status_dashboard");
-        } catch {
-            // non-critical: screen will load its own data
-        }
-    }
+    const refreshStatus = latestDashboard(
+        () => invoke<StatusData>("load_status_dashboard"),
+        (data) => (statusData = data),
+    );
+    const refreshMissionMenu = latestDashboard(
+        () => invoke<MissionMenuDashboardData>("load_mission_menu_dashboard"),
+        (data) => (missionMenuData = data),
+    );
 
-    async function preloadMissionMenuData() {
-        try {
-            missionMenuData = await invoke<MissionMenuDashboardData>(
-                "load_mission_menu_dashboard",
-            );
-        } catch {
-            // non-critical: main menu works without mission data
-        }
+    function refreshDashboards() {
+        summonGeneration++;
+        achievementData = null;
+        statusData = null;
+        missionMenuData = null;
+        // Screens can retry independently if a background preload fails.
+        void Promise.allSettled([refreshStatus(), refreshMissionMenu()]);
     }
 
     onMount(() => {
@@ -459,14 +459,12 @@
 
         window.addEventListener("keydown", handleKeydown);
 
-        if (!statusData) {
-            void preloadStatusData();
-        }
-        void preloadMissionMenuData();
+        refreshDashboards();
 
         appWindow
             .listen("arcana://summoned", () => {
                 resetToMainMenu();
+                refreshDashboards();
             })
             .then((unlisten) => {
                 unlistenSummonEvent = unlisten;
@@ -643,9 +641,7 @@
             <StatusScreen
                 onBack={goBack}
                 {statusData}
-                onStatusDataLoaded={(data) => {
-                    statusData = data;
-                }}
+                {refreshStatus}
             />
         {/if}
 
@@ -654,7 +650,7 @@
                 onBack={goBack}
                 {achievementData}
                 onAchievementDataLoaded={(data) => {
-                    achievementData = data;
+                    if (currentScreen === "achievements") achievementData = data;
                 }}
             />
         {/if}
@@ -664,7 +660,7 @@
                 onBack={goBack}
                 {achievementData}
                 onAchievementDataLoaded={(data) => {
-                    achievementData = data;
+                    if (currentScreen === "skills") achievementData = data;
                 }}
             />
         {/if}
@@ -681,9 +677,7 @@
             <MissionsScreen
                 onBack={goBack}
                 {missionMenuData}
-                onMissionMenuDataLoaded={(data) => {
-                    missionMenuData = data;
-                }}
+                {refreshMissionMenu}
             />
         {/if}
 

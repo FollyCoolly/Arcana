@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { saveAndRefresh } from "$lib/utils/dashboard";
     import { invoke } from "@tauri-apps/api/core";
     import KeyHint from "$lib/KeyHint.svelte";
     import PhanSiteProgress from "$lib/PhanSiteProgress.svelte";
@@ -26,11 +27,11 @@
     let {
         onBack,
         missionMenuData = null,
-        onMissionMenuDataLoaded,
+        refreshMissionMenu,
     }: {
         onBack: () => void;
         missionMenuData?: MissionMenuDashboardData | null;
-        onMissionMenuDataLoaded?: (data: MissionMenuDashboardData) => void;
+        refreshMissionMenu: () => Promise<void>;
     } = $props();
 
     let loading = $state(false);
@@ -115,55 +116,64 @@
     let updating = $state(false);
     let actionError = $state<string | null>(null);
 
-    async function refreshAfterMutation() {
-        const [dashboard, menuDashboard] = await Promise.all([
+    async function loadDashboards() {
+        const [dashboard, menu] = await Promise.allSettled([
             invoke<MissionDashboardData>("load_mission_dashboard"),
-            invoke<MissionMenuDashboardData>("load_mission_menu_dashboard"),
+            refreshMissionMenu(),
         ]);
-        missionData = dashboard;
-        onMissionMenuDataLoaded?.(menuDashboard);
-        detailMission = null;
-        phanDetailMission = null;
+        if (dashboard.status === "rejected") throw dashboard.reason;
+        missionData = dashboard.value;
+        if (menu.status === "rejected") throw menu.reason;
     }
 
-    async function runMissionCommand(
+    async function updateMission(
+        save: () => Promise<unknown>,
+        fallback: string,
+        menuOnly = false,
+    ) {
+        if (updating || loading || error) return;
+        updating = true;
+        actionError = null;
+        try {
+            const result = await saveAndRefresh(
+                save,
+                menuOnly ? refreshMissionMenu : loadDashboards,
+            );
+            if (result.outcome === "write-error") {
+                actionError = dataCommandErrorMessage(result.error, fallback);
+                return;
+            }
+            if (!menuOnly || result.outcome === "refresh-error") {
+                detailMission = null;
+                phanDetailMission = null;
+            }
+            if (result.outcome === "refresh-error") {
+                missionData = null;
+                error = result.message;
+            }
+        } finally {
+            updating = false;
+        }
+    }
+
+    function runMissionCommand(
         command: "complete_mission" | "archive_mission",
         missionId: string,
     ) {
-        updating = true;
-        actionError = null;
-        try {
-            await invoke(command, { missionId });
-            await refreshAfterMutation();
-        } catch (e) {
-            actionError = dataCommandErrorMessage(
-                e,
-                "Failed to update Mission.",
-            );
-        } finally {
-            updating = false;
-        }
+        return updateMission(
+            () => invoke(command, { missionId }),
+            "Failed to update Mission.",
+        );
     }
 
-    async function runSuggestionCommand(
-        command:
-            | "accept_mission_suggestion"
-            | "reject_mission_suggestion",
+    function runSuggestionCommand(
+        command: "accept_mission_suggestion" | "reject_mission_suggestion",
         suggestionId: string,
     ) {
-        updating = true;
-        actionError = null;
-        try {
-            await invoke(command, { suggestionId });
-            await refreshAfterMutation();
-        } catch (e) {
-            actionError = dataCommandErrorMessage(
-                e,
-                "Failed to update Mission suggestion.",
-            );
-        } finally {
-            updating = false;
-        }
+        return updateMission(
+            () => invoke(command, { suggestionId }),
+            "Failed to update Mission suggestion.",
+        );
     }
 
     function isDashboardSlotSelected(
@@ -173,49 +183,35 @@
         return missionMenuData?.selections[slot]?.mission_id === missionId;
     }
 
-    async function toggleDashboardSlot(
-        slot: DashboardMissionSlot,
-        mission: Mission,
-    ) {
-        updating = true;
-        actionError = null;
-        try {
-            if (isDashboardSlotSelected(slot, mission.id)) {
-                await invoke("clear_mission_dashboard_slot", { slot });
-            } else {
-                await invoke("select_mission_dashboard_slot", {
-                    slot,
-                    missionId: mission.id,
-                    label: null,
-                });
-            }
-            const menuDashboard = await invoke<MissionMenuDashboardData>(
-                "load_mission_menu_dashboard",
-            );
-            onMissionMenuDataLoaded?.(menuDashboard);
-        } catch (e) {
-            actionError = dataCommandErrorMessage(
-                e,
-                "Failed to update Dashboard selection.",
-            );
-        } finally {
-            updating = false;
-        }
+    function toggleDashboardSlot(slot: DashboardMissionSlot, mission: Mission) {
+        return updateMission(
+            () => isDashboardSlotSelected(slot, mission.id)
+                ? invoke("clear_mission_dashboard_slot", { slot })
+                : invoke("select_mission_dashboard_slot", {
+                      slot,
+                      missionId: mission.id,
+                      label: null,
+                  }),
+            "Failed to update Dashboard selection.",
+            true,
+        );
     }
 
-    async function refreshMissions() {
+    async function refreshMissions(initial = false) {
+        if (loading || updating) return;
         loading = true;
         error = null;
+        closeDetail();
+        phanDetailMission = null;
+        missionData = null;
         try {
-            const [dashboard, menuDashboard] = await Promise.all([
-                invoke<MissionDashboardData>("load_mission_dashboard"),
-                invoke<MissionMenuDashboardData>(
-                    "load_mission_menu_dashboard",
-                ),
-            ]);
-            missionData = dashboard;
-            onMissionMenuDataLoaded?.(menuDashboard);
+            if (initial && missionMenuData) {
+                missionData = await invoke<MissionDashboardData>("load_mission_dashboard");
+            } else {
+                await loadDashboards();
+            }
         } catch (e) {
+            missionData = null;
             error = dataCommandErrorMessage(e, "Failed to load Missions.");
         } finally {
             loading = false;
@@ -231,6 +227,7 @@
     }
 
     function handleKeydown(event: KeyboardEvent) {
+        if (updating) return;
         if (event.key === "Escape") {
             event.preventDefault();
             if (phanDetailMission) {
@@ -314,24 +311,7 @@
     onMount(() => {
         window.addEventListener("keydown", handleKeydown);
 
-        async function load() {
-            loading = true;
-            error = null;
-            try {
-                missionData = await invoke<MissionDashboardData>(
-                    "load_mission_dashboard",
-                );
-            } catch (e) {
-                error = dataCommandErrorMessage(
-                    e,
-                    "Failed to load Missions.",
-                );
-            } finally {
-                loading = false;
-            }
-        }
-
-        void load();
+        void refreshMissions(true);
 
         return () => {
             window.removeEventListener("keydown", handleKeydown);
@@ -339,7 +319,7 @@
     });
 </script>
 
-<section class="arcana-stage">
+<section class="arcana-stage" inert={updating} aria-busy={updating}>
     <div class="arcana-missions-bg-poly" aria-hidden="true"></div>
 
     <div class="arcana-missions-panel">
@@ -397,7 +377,7 @@
             {#if loading}
                 <p class="state-text">Loading...</p>
             {:else if error}
-                <p class="state-text error">{error}</p>
+                <p class="state-text error" role="alert">{error}</p>
             {:else if phanMode}
                 {#if proposedMissions.length > 0}
                     <div class="arcana-missions-list">

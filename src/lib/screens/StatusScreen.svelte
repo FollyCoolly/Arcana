@@ -10,24 +10,19 @@
 
     let {
         onBack,
-        statusData: initialStatusData,
-        onStatusDataLoaded,
+        statusData,
+        refreshStatus,
     }: {
         onBack: () => void;
         statusData: StatusData | null;
-        onStatusDataLoaded?: (data: StatusData) => void;
+        refreshStatus: () => Promise<void>;
     } = $props();
 
     let loading = $state(false);
     let errorMessage = $state<string | null>(null);
-    let statusData = $state<StatusData | null>(null);
     let view = $state<"radar" | "detail" | "configure">("radar");
     let selectedDimensionId = $state<string | null>(null);
     let updatingPosition = $state<number | null>(null);
-
-    $effect(() => {
-        statusData = initialStatusData;
-    });
 
     let selectedDimensions = $derived.by<DimensionData[]>(() =>
         (statusData?.dimensions ?? [])
@@ -61,11 +56,9 @@
         errorMessage = null;
 
         try {
-            statusData = await invoke<StatusData>("load_status_dashboard");
-            onStatusDataLoaded?.(statusData);
+            await refreshStatus();
         } catch (error) {
             errorMessage = errorText(error);
-            statusData = null;
         } finally {
             loading = false;
         }
@@ -103,7 +96,7 @@
     }
 
     onMount(() => {
-        if (!initialStatusData && !loading) {
+        if (!statusData && !loading) {
             void loadStatusData();
         }
 

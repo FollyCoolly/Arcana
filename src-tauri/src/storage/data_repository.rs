@@ -567,7 +567,15 @@ impl ArcanaRepositoryTransaction for DataRepositoryTransaction<'_> {
             self.semantic_store.save(semantic)?;
         }
         if local_changed {
-            self.local_store.save(&self.local_state)?;
+            self.local_store.save(&self.local_state).map_err(|mut error| {
+                if semantic_changed {
+                    error.message = format!(
+                        "Repository JSON saved, but local state update failed. Refresh before retrying. {}",
+                        error.message
+                    );
+                }
+                error
+            })?;
         }
         self.record_transaction
             .take()
@@ -664,6 +672,49 @@ mod tests {
     use super::*;
     use crate::application::basic_pack;
     use crate::domain::{MissionStatus, Pack};
+
+    #[test]
+    fn accept_reports_persisted_mission_when_local_cleanup_fails() {
+        use crate::application::{MissionCommands, SuggestMission};
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repository");
+        let local = dir.path().join("local-state.json");
+        let db = dir.path().join("records.sqlite3");
+        JsonRepositoryCodec::write_snapshot_to_new_directory(empty_semantic_snapshot(), &repo_dir)
+            .unwrap();
+        let mut repo = DataRepository::open(&db, &repo_dir, &local).unwrap();
+        let suggestion = MissionCommands::new(&mut repo)
+            .suggest(SuggestMission {
+                title: "Test mission".into(),
+                description: None,
+                difficulty: None,
+                deadline: None,
+                parent_mission_id: None,
+                reason: None,
+            })
+            .unwrap()
+            .suggestion;
+        // Removing a directory as a file fails even when tests run as root.
+        let LocalStore::File { path, .. } = &mut repo.local else {
+            unreachable!()
+        };
+        *path = dir.path().to_owned();
+        let error = MissionCommands::new(&mut repo)
+            .accept(&suggestion.id)
+            .unwrap_err();
+        assert!(error.message.contains("Repository JSON saved"));
+        drop(repo);
+        let reopened = DataRepository::open(db, repo_dir, local).unwrap();
+        assert!(mission_exists(
+            &reopened.load_synced_snapshot().unwrap(),
+            &suggestion.id
+        ));
+        assert_eq!(
+            reopened.list_mission_suggestions().unwrap(),
+            vec![suggestion]
+        );
+    }
 
     #[test]
     fn directory_repository_reuses_cached_semantic_snapshot_and_updates_on_commit() {

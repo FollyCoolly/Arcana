@@ -188,6 +188,8 @@ Main 菜单以及 Achievements、Items、Gallery 的侧栏使用 hover 即选中
 - 合法的空集合显示领域空态，例如 “No missions yet” 或 “No skills available yet”，不能与加载失败混为一谈。
 - 图片等非关键素材失败时使用 fallback，不阻塞其余数据。
 
+窗口唤出时清除共享成就缓存，重新加载 Status 和 Mission Menu。后两者各自仅采纳最新请求的结果。任务、推荐或看板槽位写入成功后若刷新失败，关闭旧详情并明确提示已保存，按 R 仅重新读取数据。
+
 共享 cache 是显示优化，不是权威状态。发生写入后必须刷新受影响投影，不能只在前端乐观改一个字段。
 
 ## 8. 窗口与缩放契约
