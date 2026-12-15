@@ -168,6 +168,8 @@ Main 菜单以及 Achievements、Items、Gallery 的侧栏使用 hover 即选中
 | 各 screen | loading/error、内部视图、筛选、排序、当前选择、modal 和 mutation busy 状态 |
 | Rust Application 层 | 领域读取、计算、校验和持久化 |
 
+各 screen 的入口保留在 `src/lib/screens/`。主菜单展示与配置位于 `main/`，其余子视图按功能放在 `achievements/`、`skills/`、`items/`、`gallery/` 和 `missions/`。任务页每次挂载创建独立的 `MissionNavigation`，普通任务和建议共用列表与详情组件，返回普通列表时保留原位置，进入建议列表时从第一项开始。物品页的扇面布局和滚动监听由 `items/itemFan.svelte.ts` 管理，随页面卸载清理。
+
 数据加载规则：
 
 1. 根页面挂载时并行发起 Status 和 Mission Menu 预加载；失败是非致命的，screen 可再次加载。

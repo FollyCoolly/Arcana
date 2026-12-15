@@ -1,14 +1,11 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import { invoke } from "@tauri-apps/api/core";
-    import KeyHint from "$lib/KeyHint.svelte";
-    import PromptWord from "$lib/PromptWord.svelte";
-    import MenuItem from "$lib/MenuItem.svelte";
+    import ItemCategories from "./items/ItemCategories.svelte";
+    import { createItemFan } from "./items/itemFan.svelte";
     import type { ItemData, ItemWithComputed } from "$lib/types/item";
     import {
         filterAndSortItems,
-        formatItemExtraValue as formatExtraValue,
-        getItemCategoryLabel as getCategoryLabel,
         getItemClipPath,
         getItemPillContent,
         getItemWidthPercent,
@@ -16,10 +13,6 @@
         type ItemSortDir as SortDir,
         type ItemSortKey as SortKey,
     } from "$lib/utils/items";
-    import {
-        applySelectionQuad,
-        buildLetterConfigs as getSourceLetterConfigs,
-    } from "$lib/utils/p5Ui";
 
     let { onBack }: { onBack: () => void } = $props();
 
@@ -29,12 +22,6 @@
     let selectedItem = $state<ItemWithComputed | null>(null);
     let itemFilterCategory = $state<string | null>(null);
     let selectedIndex = $state(0);
-    let rowRefs = $state<(HTMLElement | undefined)[]>([]);
-    let listRef = $state<HTMLElement | undefined>(undefined);
-    let catNavRef = $state<HTMLElement | undefined>(undefined);
-    let catBtnRefs = $state<(HTMLButtonElement | undefined)[]>([]);
-    let scrollRatio = $state(0);
-    let thumbRatio = $state(1);
     let sortKey = $state<SortKey>("name");
     let sortDir = $state<SortDir>("asc");
 
@@ -57,106 +44,23 @@
         return getItemPillContent(item, sortKey);
     }
 
-    $effect(() => {
-        if (!itemData || !catNavRef) return;
-        void itemFilterCategory;
-        const idx = itemData.stats.by_category.findIndex(
-            (c) => c.name === itemFilterCategory,
-        );
-        applySelectionQuad(catNavRef, catBtnRefs[idx], idx, "--cat-quad");
-    });
+    let items = $derived(
+        filterAndSortItems(itemData?.items ?? [], itemFilterCategory, sortKey, sortDir),
+    );
 
-    /* ── Scroll-driven radial fan effect ── */
-    let rafId = 0;
-
-    function updateFanEffect() {
-        if (!listRef) return;
-        const rect = listRef.getBoundingClientRect();
-        const centerY = rect.top + rect.height / 2;
-        const halfH = rect.height / 2;
-        if (halfH === 0) return;
-
-        for (const row of rowRefs) {
-            if (!row) continue;
-            const rr = row.getBoundingClientRect();
-            const mid = rr.top + rr.height / 2;
-            const t = Math.max(-1.2, Math.min(1.2, (mid - centerY) / halfH));
-            const abs = Math.abs(t);
-
-            // Scale: 1.0 at center → 0.8 at edges (mild perspective)
-            const scale = 1.0 - abs * 0.2;
-            // Fan rotation: radiate from left to right
-            const rotate = t * 12;
-            row.style.transform = `scale(${scale.toFixed(3)}) rotate(${rotate.toFixed(1)}deg)`;
-            const hideThreshold = t < 0 ? 0.7 : 0.45;
-            if (abs > hideThreshold) {
-                row.style.visibility = "hidden";
-                row.style.pointerEvents = "none";
-            } else {
-                row.style.visibility = "visible";
-                row.style.pointerEvents = "";
-            }
-        }
-    }
-
-    function updateScrollIndicator() {
-        if (!listRef) return;
-        const max = listRef.scrollHeight - listRef.clientHeight;
-        scrollRatio = max > 0 ? listRef.scrollTop / max : 0;
-        thumbRatio =
-            listRef.scrollHeight > 0
-                ? Math.min(1, listRef.clientHeight / listRef.scrollHeight)
-                : 1;
-    }
-
-    function onListScroll() {
-        cancelAnimationFrame(rafId);
-        rafId = requestAnimationFrame(() => {
-            updateFanEffect();
-            updateScrollIndicator();
-        });
-    }
-
-    // Wire up scroll listener
-    $effect(() => {
-        const el = listRef;
-        if (!el) return;
-        el.addEventListener("scroll", onListScroll, { passive: true });
-        return () => {
-            el.removeEventListener("scroll", onListScroll);
-            cancelAnimationFrame(rafId);
-        };
-    });
-
-    // Re-run fan on data/filter/sort changes
-    $effect(() => {
-        void itemFilterCategory;
-        void itemData;
+    const fan = createItemFan(() => {
+        void items;
         void selectedItem;
-        void sortKey;
-        void sortDir;
-        if (listRef) {
-            // Run synchronously so newly-mounted rows don't flash as "visible"
-            // before the next paint, then again after layout settles.
-            updateFanEffect();
-            updateScrollIndicator();
-            requestAnimationFrame(() =>
-                requestAnimationFrame(() => {
-                    updateFanEffect();
-                    updateScrollIndicator();
-                }),
-            );
-        }
     });
 
-    function getFilteredSortedItems(): ItemWithComputed[] {
-        if (!itemData) return [];
-        return filterAndSortItems(
-            itemData.items,
-            itemFilterCategory,
-            sortKey,
-            sortDir,
-        );
+    function selectCategory(category: string) {
+        itemFilterCategory = category;
+        selectedItem = null;
+    }
+
+    function selectRow(index: number) {
+        selectedIndex = index;
+        selectedItem = items[index];
     }
 
     function handleKeydown(event: KeyboardEvent) {
@@ -165,36 +69,13 @@
             onBack();
             return;
         }
-        {
-            const items = getFilteredSortedItems();
-            if (event.key === "ArrowDown") {
-                event.preventDefault();
-                if (items.length > 0) {
-                    selectedIndex = Math.min(
-                        selectedIndex + 1,
-                        items.length - 1,
-                    );
-                    selectedItem = items[selectedIndex];
-                    rowRefs[selectedIndex]?.scrollIntoView({
-                        block: "nearest",
-                        behavior: "smooth",
-                    });
-                }
-                return;
-            }
-            if (event.key === "ArrowUp") {
-                event.preventDefault();
-                if (items.length > 0) {
-                    selectedIndex = Math.max(selectedIndex - 1, 0);
-                    selectedItem = items[selectedIndex];
-                    rowRefs[selectedIndex]?.scrollIntoView({
-                        block: "nearest",
-                        behavior: "smooth",
-                    });
-                }
-                return;
-            }
-        }
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        if (!items.length) return;
+
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        selectRow(Math.max(0, Math.min(selectedIndex + step, items.length - 1)));
+        fan.rows[selectedIndex]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
 
     async function loadItemData() {
@@ -234,148 +115,18 @@
         <p class="state-text error" style="padding: 2rem;">{itemError}</p>
     {:else if itemData}
         <div class="arcana-items-layout">
-            <svg
-                class="arcana-items-divider"
-                viewBox="-700 0 800 1000"
-                preserveAspectRatio="xMaxYMid meet"
-                aria-hidden="true"
-            >
-                <path
-                    d="M -685.48 -200 A 1993 1993 0 0 1 -685.48 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -634.27 -200 A 2041 2041 0 0 1 -634.27 1200"
-                    fill="none"
-                    stroke="var(--arcana-gray)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -583.24 -200 A 2089 2089 0 0 1 -583.24 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -532.37 -200 A 2137 2137 0 0 1 -532.37 1200"
-                    fill="none"
-                    stroke="var(--arcana-gray)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -481.63 -200 A 2185 2185 0 0 1 -481.63 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -431.02 -200 A 2233 2233 0 0 1 -431.02 1200"
-                    fill="none"
-                    stroke="var(--arcana-gray)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -380.53 -200 A 2281 2281 0 0 1 -380.53 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -330.16 -200 A 2329 2329 0 0 1 -330.16 1200"
-                    fill="none"
-                    stroke="var(--arcana-gray)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -279.88 -200 A 2377 2377 0 0 1 -279.88 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -229.7 -200 A 2425 2425 0 0 1 -229.7 1200"
-                    fill="none"
-                    stroke="var(--arcana-gray)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -179.6 -200 A 2473 2473 0 0 1 -179.6 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -129.6 -200 A 2521 2521 0 0 1 -129.6 1200"
-                    fill="none"
-                    stroke="var(--arcana-gray)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M -79.68 -200 A 2569 2569 0 0 1 -79.68 1200"
-                    fill="none"
-                    stroke="var(--arcana-black)"
-                    stroke-width="48"
-                />
-                <path
-                    d="M 0 0 A 2596 2596 0 0 1 0 1000"
-                    fill="none"
-                    stroke="var(--arcana-white)"
-                    stroke-width="6"
-                />
-            </svg>
-            <!-- LEFT: Category nav + stats -->
-            <div class="arcana-items-sidebar">
-                <nav class="arcana-items-cat-nav" bind:this={catNavRef}>
-                    <ul class="arcana-items-cat-list">
-                        {#each itemData.stats.by_category as cat, i}
-                            <li
-                                class="arcana-items-cat-line"
-                                style:z-index={itemFilterCategory === cat.name
-                                    ? 10
-                                    : 0}
-                            >
-                                <button
-                                    type="button"
-                                    class="arcana-items-cat-btn"
-                                    class:is-active={itemFilterCategory ===
-                                        cat.name}
-                                    bind:this={catBtnRefs[i]}
-                                    onclick={() => {
-                                        itemFilterCategory = cat.name;
-                                        selectedItem = null;
-                                    }}
-                                    onmouseenter={() => {
-                                        itemFilterCategory = cat.name;
-                                        selectedItem = null;
-                                    }}
-                                >
-                                    <MenuItem
-                                        letters={getSourceLetterConfigs(
-                                            getCategoryLabel(cat.name),
-                                            i,
-                                        )}
-                                        active={itemFilterCategory === cat.name}
-                                    />
-                                </button>
-                            </li>
-                        {/each}
-                    </ul>
-                    <div class="arcana-items-cat-quad" aria-hidden="true"></div>
-                </nav>
-
-                <button type="button" class="arcana-back-btn" onclick={onBack}>
-                    <KeyHint key="Esc" fontSize={36} />
-                    <PromptWord text="Back" fontSize={72} />
-                </button>
-            </div>
+            <ItemCategories
+                categories={itemData.stats.by_category}
+                {itemFilterCategory}
+                onSelect={selectCategory}
+                {onBack}
+            />
 
             <!-- Tangent scroll indicator (read-only, decorative) -->
             <div
                 class="arcana-items-scroll-indicator"
                 aria-hidden="true"
-                style="--thumb-ratio: {thumbRatio}; --scroll-ratio: {scrollRatio};"
+                style="--thumb-ratio: {fan.thumbRatio}; --scroll-ratio: {fan.scrollRatio};"
             >
                 <div class="arcana-items-scroll-track">
                     <div class="arcana-items-scroll-thumb"></div>
@@ -418,25 +169,19 @@
                         Daily{getSortIndicator("daily_cost")}
                     </button>
                 </div>
-                <div class="arcana-items-list" bind:this={listRef}>
-                    {#each getFilteredSortedItems() as item, i}
+                <div class="arcana-items-list" bind:this={fan.list}>
+                    {#each items as item, i}
                         {@const pill = getPillContent(item)}
                         <button
                             type="button"
                             class="arcana-item-row"
                             class:is-selected={selectedItem?.id === item.id}
-                            bind:this={rowRefs[i]}
+                            bind:this={fan.rows[i]}
                             style="width: {getItemWidthPercent(
                                 item,
                             )}%; --row-clip: {getItemClipPath(item)};"
-                            onclick={() => {
-                                selectedIndex = i;
-                                selectedItem = item;
-                            }}
-                            onmouseenter={() => {
-                                selectedIndex = i;
-                                selectedItem = item;
-                            }}
+                            onclick={() => selectRow(i)}
+                            onmouseenter={() => selectRow(i)}
                         >
                             {#if selectedItem?.id === item.id}
                                 <span
@@ -475,138 +220,6 @@
         height: 100vh;
         margin: 0;
         position: relative;
-    }
-
-    .arcana-items-divider {
-        position: absolute;
-        top: 0;
-        left: clamp(26rem, 42vw, 46rem);
-        height: 100vh;
-        /* width derived from viewBox aspect ratio (800:1000 = 4:5) */
-        width: 80vh;
-        /* align viewBox x=0 (white arc's rightmost boundary) to the grid column border.
-           viewBox x=0 is at 700/800 = 87.5% of SVG box width. */
-        transform: translateX(-87.5%);
-        z-index: 0;
-        pointer-events: none;
-        overflow: visible;
-    }
-
-    /* ── Left sidebar: category nav + stats ── */
-    .arcana-items-sidebar {
-        display: flex;
-        flex-direction: column;
-        height: 100%;
-        padding: clamp(1.5rem, 2.5vh, 3rem) clamp(1.5rem, 2vw, 3rem)
-            clamp(1rem, 1.5vh, 2rem);
-        box-sizing: border-box;
-        overflow-y: auto;
-        position: relative;
-        z-index: 1;
-    }
-
-    .arcana-items-cat-nav {
-        position: relative;
-        isolation: isolate;
-        overflow: hidden;
-        margin-bottom: auto;
-        padding: 3.2rem 0 3.2rem 0.8rem;
-    }
-
-    .arcana-items-cat-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-    }
-
-    .arcana-items-cat-line {
-        margin: -0.64rem 0;
-        position: relative;
-    }
-
-    .arcana-items-cat-line:nth-child(odd) {
-        margin-left: 0;
-    }
-
-    .arcana-items-cat-line:nth-child(even) {
-        margin-left: 3.2vw;
-    }
-
-    .arcana-items-cat-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.5rem;
-        border: none;
-        background: var(--arcana-black);
-        cursor: pointer;
-        padding: 1.28rem 3.2rem 1.28rem 2.56rem;
-        width: fit-content;
-        transition: background-color 140ms ease;
-    }
-
-    .arcana-items-cat-btn:not(.is-active):hover {
-        background: var(--arcana-red);
-    }
-
-    .arcana-items-cat-btn.is-active {
-        background: var(--arcana-red);
-        z-index: 1;
-    }
-
-    .arcana-items-cat-btn :global(.p5m) {
-        font-size: clamp(3.2rem, 5.12vw, 4.8rem);
-    }
-
-    /* Per-item rotation + clip-path via <li> wrapper */
-    .arcana-items-cat-line:nth-child(6n + 1) .arcana-items-cat-btn {
-        transform: rotate(-5deg);
-        clip-path: polygon(0% 8%, 100% 0%, 98% 92%, 2% 100%);
-    }
-    .arcana-items-cat-line:nth-child(6n + 2) .arcana-items-cat-btn {
-        transform: rotate(-3deg);
-        clip-path: polygon(1% 5%, 99% 0%, 97% 96%, 0% 100%);
-    }
-    .arcana-items-cat-line:nth-child(6n + 3) .arcana-items-cat-btn {
-        transform: rotate(-1deg);
-        clip-path: polygon(2% 0%, 100% 4%, 96% 100%, 0% 92%);
-    }
-    .arcana-items-cat-line:nth-child(6n + 4) .arcana-items-cat-btn {
-        transform: rotate(1deg);
-        clip-path: polygon(0% 6%, 98% 0%, 100% 94%, 3% 100%);
-    }
-    .arcana-items-cat-line:nth-child(6n + 5) .arcana-items-cat-btn {
-        transform: rotate(2deg);
-        clip-path: polygon(1% 0%, 97% 4%, 99% 100%, 2% 96%);
-    }
-    .arcana-items-cat-line:nth-child(6n + 6) .arcana-items-cat-btn {
-        transform: rotate(-2deg);
-        clip-path: polygon(0% 4%, 100% 0%, 98% 96%, 1% 100%);
-    }
-
-    .arcana-items-cat-quad {
-        position: absolute;
-        left: var(--cat-quad-x, -9999px);
-        top: var(--cat-quad-y, -9999px);
-        width: var(--cat-quad-w, 0);
-        height: var(--cat-quad-h, 0);
-        transform: rotate(var(--cat-quad-rot, 0deg));
-        z-index: 15;
-        background: var(--arcana-red);
-        mix-blend-mode: difference;
-        clip-path: var(
-            --cat-quad-clip,
-            polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)
-        );
-        pointer-events: none;
-        transition:
-            left 120ms ease,
-            top 120ms ease,
-            width 120ms ease,
-            height 120ms ease,
-            transform 120ms ease,
-            clip-path 120ms ease;
     }
 
     /* ── Tangent scroll indicator (read-only) ──
@@ -845,7 +458,4 @@
         font-weight: 600;
     }
 
-    /* ── Gallery detail (reused for item detail view) ── */
-
-    /* ── Gallery detail (reused for item detail view) ── */
 </style>
